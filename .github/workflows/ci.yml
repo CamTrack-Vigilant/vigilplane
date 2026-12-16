@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  security-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile check
+        run: python -m py_compile src/vigilplane/*.py tests/test_vigilplane.py
+      - name: Install package
+        run: python -m pip install --no-deps -e .
+      - name: Run adversarial security tests
+        run: python -m unittest discover -s tests -v
+      - name: Run live attack-vs-block demo
+        run: vigilplane demo
