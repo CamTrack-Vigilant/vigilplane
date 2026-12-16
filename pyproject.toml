@@ -7,7 +7,8 @@ name = "vigilplane"
 version = "0.1.0"
 description = "Open-Core Runtime Security Firewall & Governance Control Plane for MCP and Enterprise AI Agents"
 readme = "README.md"
-license = { file = "LICENSE" }
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     { name = "VigilPlane Technologies", email = "security@vigilplane.dev" }
@@ -26,7 +27,6 @@ classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",

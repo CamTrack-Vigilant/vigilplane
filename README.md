@@ -1,8 +1,8 @@
 # VigilPlane — Runtime Security Firewall & Governance Control Plane for MCP & AI Agents
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](pyproject.toml)
-[![Dependencies: Zero](https://img.shields.io/badge/runtime%20deps-0%20(stdlib%20only)-brightgreen.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/CamTrack-Vigilant/vigilplane/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://github.com/CamTrack-Vigilant/vigilplane/blob/main/pyproject.toml)
+[![Dependencies: Zero](https://img.shields.io/badge/runtime%20deps-0%20(stdlib%20only)-brightgreen.svg)](https://github.com/CamTrack-Vigilant/vigilplane/blob/main/pyproject.toml)
 
 **VigilPlane** is an open-core, zero-dependency Python runtime firewall and governance control plane that sits between AI models/agents (MCP, CLI, IDE, LangGraph, custom tool runners) and real-world infrastructure.
 
@@ -24,7 +24,7 @@ Instead of relying on fragile prompt instructions, VigilPlane enforces **determi
 Install in seconds (zero external runtime dependencies) and run 7 real 2026 agentic attacks live in an isolated sandbox:
 
 ```bash
-pip install -e .
+pip install vigilplane
 vigilplane demo
 ```
 
@@ -116,7 +116,7 @@ vigilplane verify-log .vigilplane/tool_audit.jsonl
 | Automated SARB / FSCA / POPIA / EU AI Act Audit Packs | — | Commercial License |
 
 ### Founding Beta Pilot (Q1 2027)
-Deploying MCP servers or AI coding/ops agents in a regulated team (fintech, banking, insurance, or enterprise engineering)? Review our 1-page [Founding Beta Pilot Agreement](docs/FOUNDING_PILOT_AGREEMENT.md) or open an issue to schedule a 15-minute live walkthrough.
+Deploying MCP servers or AI coding/ops agents in a regulated team (fintech, banking, insurance, or enterprise engineering)? Review our 1-page [Founding Beta Pilot Agreement](https://github.com/CamTrack-Vigilant/vigilplane/blob/main/docs/FOUNDING_PILOT_AGREEMENT.md) or open an issue to schedule a 15-minute live walkthrough.
 
 ---
 
