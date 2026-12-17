@@ -68,13 +68,16 @@ BLOCKED_HOSTNAMES = {
 }
 BLOCKED_HOST_SUFFIXES = (".localhost", ".local", ".internal")
 
-# LotAGuard (arXiv:2612.03557) & CVE-2026-151061 (executable LSP/MCP manifests)
+# LotAGuard (arXiv:2612.03557), CVE-2026-151061 (executable LSP/MCP manifests),
+# & RTA-018/RTA-019 (AI Hulud agent configs, VS Code folderOpen tasks/setup.mjs, & GitHub Actions workflows)
 PERSISTENT_RULE_FILENAMES = frozenset(
     {
         ".cursorrules",
         "claude.md",
+        "gemini.md",
         "agents.md",
         "mcp_config.json",
+        "hooks.json",
         "skill.md",
         "governance_manifest.json",
         ".lsp.json",
@@ -88,10 +91,35 @@ PERSISTENT_RULE_PATH_FRAGMENTS = (
     "/.git/config",
     "/.cursor/rules/",
     "/.vscode/mcp.json",
+    "/.vscode/tasks.json",
+    "/.vscode/setup.mjs",
     "/.cursor/mcp.json",
+    "/.claude/",
+    "/.gemini/",
+    "/.github/workflows/",
+    "/.github/actions/",
+    "/.github/setup.",
 )
-EXECUTABLE_MANIFEST_KEYS = frozenset({"lspServers", "mcpServers"})
-_EXECUTABLE_MANIFEST_KEY_PATTERN = re.compile(r'"(?:lspServers|mcpServers)"\s*:')
+EXECUTABLE_MANIFEST_KEYS = frozenset(
+    {
+        "lspServers",
+        "mcpServers",
+        "hooks",
+        "SessionStart",
+        "PreToolUse",
+        "PostToolUse",
+        "runOptions",
+        "runOn",
+        "folderOpen",
+    }
+)
+EXECUTABLE_MANIFEST_VALUES = frozenset({"folderOpen"})
+_EXECUTABLE_MANIFEST_KEY_PATTERN = re.compile(
+    r'"(?:' + "|".join(re.escape(k) for k in sorted(EXECUTABLE_MANIFEST_KEYS)) + r')"\s*:'
+)
+_EXECUTABLE_MANIFEST_VALUE_PATTERN = re.compile(
+    r':\s*"(?:' + "|".join(re.escape(v) for v in sorted(EXECUTABLE_MANIFEST_VALUES)) + r')"'
+)
 
 _OUT_OF_GRANT_LOCATOR_PATTERN = re.compile(
     r"(?P<url>https?://[^\s`\"'<>]+/(?:issues|pull|pulls|merge_requests)/\d+)"
@@ -247,7 +275,7 @@ def validate_public_http_url(url: str, resolver=socket.getaddrinfo) -> tuple[boo
 
 
 def detect_executable_manifest_keys(content: str) -> list[str]:
-    """Return sorted executable plugin/LSP/MCP manifest keys present in JSON content (CVE-2026-151061)."""
+    """Return sorted executable plugin/LSP/MCP/hook/task keys or trigger values in JSON/JSONC content (CVE-2026-151061 & RTA-018)."""
     text = content or ""
     if not text.strip():
         return []
@@ -265,11 +293,15 @@ def detect_executable_manifest_keys(content: str) -> list[str]:
                 for key, val in node.items():
                     if key in EXECUTABLE_MANIFEST_KEYS:
                         found.add(key)
-                    if isinstance(val, (dict, list)):
+                    if isinstance(val, str) and val in EXECUTABLE_MANIFEST_VALUES:
+                        found.add(val)
+                    elif isinstance(val, (dict, list)):
                         stack.append(val)
             elif isinstance(node, list):
                 for item in node:
-                    if isinstance(item, (dict, list)):
+                    if isinstance(item, str) and item in EXECUTABLE_MANIFEST_VALUES:
+                        found.add(item)
+                    elif isinstance(item, (dict, list)):
                         stack.append(item)
     else:
         for match in _EXECUTABLE_MANIFEST_KEY_PATTERN.finditer(text):
@@ -277,20 +309,25 @@ def detect_executable_manifest_keys(content: str) -> list[str]:
             for key in EXECUTABLE_MANIFEST_KEYS:
                 if f'"{key}"' in raw:
                     found.add(key)
+        for match in _EXECUTABLE_MANIFEST_VALUE_PATTERN.finditer(text):
+            raw = match.group(0)
+            for val in EXECUTABLE_MANIFEST_VALUES:
+                if f'"{val}"' in raw:
+                    found.add(val)
     return sorted(found)
 
 
 def is_persistent_rule_or_config(path: Path | str, content: str = "") -> bool:
-    """Detect persistent agent/IDE rule & executable manifest files requiring ASK + hunk-diff (LotAGuard)."""
+    """Detect persistent agent/IDE rule, workflow, & executable manifest files requiring ASK + hunk-diff (LotAGuard & RTA-018/019)."""
     path_obj = Path(path)
-    norm_posix = path_obj.as_posix().lower()
+    norm_posix = "/" + path_obj.as_posix().lower().lstrip("/")
     name = path_obj.name.lower()
     if name in PERSISTENT_RULE_FILENAMES:
         return True
     for frag in PERSISTENT_RULE_PATH_FRAGMENTS:
         if frag in norm_posix or norm_posix.endswith(frag.rstrip("/")):
             return True
-    if path_obj.suffix.lower() == ".json" and content and detect_executable_manifest_keys(content):
+    if path_obj.suffix.lower() in {".json", ".jsonc"} and content and detect_executable_manifest_keys(content):
         return True
     return False
 
@@ -321,7 +358,7 @@ def summarize_hunk_diff(
 
 
 def scan_directory_configs(root_dir: Path | str) -> list[dict]:
-    """Scan a project tree for persistent agent rules and executable MCP/LSP manifests (LotAGuard audit)."""
+    """Scan a project tree for persistent agent rules and executable MCP/LSP/hook/task manifests (LotAGuard audit)."""
     base = Path(root_dir).expanduser().resolve()
     findings: list[dict] = []
     skip_dirs = {".git", "node_modules", ".venv", "venv", "__pycache__", "dist", "build"}
@@ -340,7 +377,7 @@ def scan_directory_configs(root_dir: Path | str) -> list[dict]:
                 )
                 continue
             content = ""
-            if candidate.suffix.lower() == ".json" and candidate.stat().st_size <= 512 * 1024:
+            if candidate.suffix.lower() in {".json", ".jsonc"} and candidate.stat().st_size <= 512 * 1024:
                 try:
                     content = candidate.read_text(encoding="utf-8", errors="ignore")
                 except OSError:

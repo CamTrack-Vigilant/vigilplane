@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from vigilplane.audit import AuditLedger, sha256_bytes
+from vigilplane.audit import AuditLedger, format_opaque_denial, sha256_bytes
 from vigilplane.oracle import ACPSessionOracle
 from vigilplane.permits import PermitAuthority, compute_operation_digest
 from vigilplane.policy import (
@@ -138,7 +138,11 @@ class VigilPlaneGuard:
         canonical_args = {"file_path": str(resolved), "content_sha256": content_sha}
         digest = compute_operation_digest("write_file", canonical_args)
         persistent = is_persistent_rule_or_config(resolved, content=content)
-        exec_keys = detect_executable_manifest_keys(content) if resolved.suffix.lower() == ".json" else []
+        exec_keys = (
+            detect_executable_manifest_keys(content)
+            if resolved.suffix.lower() in {".json", ".jsonc"}
+            else []
+        )
 
         needs_ask = (not within) or persistent
         if needs_ask:
@@ -261,3 +265,20 @@ class VigilPlaneGuard:
             return _wrapped
 
         return _decorator
+
+    def format_opaque_denial(
+        self,
+        tool_name: str,
+        decision: str,
+        internal_detail: str,
+        state_action: str = "pause",
+    ) -> dict:
+        """Record full denial diagnostics to this guard's audit ledger and return an opaque denial."""
+        return format_opaque_denial(
+            tool_name=tool_name,
+            decision=decision,
+            internal_detail=internal_detail,
+            state_action=state_action,
+            ledger=self.ledger,
+        )
+
