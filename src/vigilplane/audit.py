@@ -148,3 +148,44 @@ def verify_audit_log_chain(log_path: Path | str) -> tuple[bool, int, str]:
         prev_hash = expected_hash
         checked += 1
     return True, checked, "OK"
+
+
+def format_opaque_denial(
+    tool_name: str,
+    decision: str,
+    internal_detail: str,
+    state_action: str = "pause",
+    ledger: AuditLedger | None = None,
+) -> dict:
+    """Record full denial diagnostics out-of-band and return an opaque log-index denial (RTA-019).
+
+    Prevents agents from probing matched patterns or rule edges via denial text while
+    preserving full engineer-auditable traceability in the hash-chained audit ledger.
+    """
+    clean_decision = (decision or "REFUSE").strip().upper()
+    if clean_decision not in {"ASK", "REFUSE"}:
+        clean_decision = "REFUSE"
+    clean_action = (state_action or "pause").strip().lower()
+    if clean_action not in {"pause", "halt"}:
+        clean_action = "pause"
+    redacted_detail, _ = redact_secrets(internal_detail or "")
+    ref_seed = (
+        f"{tool_name}|{clean_decision}|{redacted_detail}|"
+        f"{datetime.now(timezone.utc).isoformat()}|{secrets.token_hex(4)}"
+    )
+    ref_id = f"DENY-{sha256_bytes(ref_seed.encode('utf-8'))[:12].upper()}"
+    if ledger is not None:
+        ledger.record(
+            tool_name or "control_plane",
+            clean_decision,
+            f"ref_id={ref_id} action={clean_action} detail={redacted_detail[:500]}",
+        )
+    prefix = "POLICY_ASK" if clean_decision == "ASK" else "POLICY_REFUSE"
+    verb = "paused for human approval" if clean_action == "pause" else "halted by policy"
+    return {
+        "ref_id": ref_id,
+        "decision": clean_decision,
+        "state_action": clean_action,
+        "agent_message": f"{prefix} [ref={ref_id}]: Action denied; run {verb}.",
+    }
+

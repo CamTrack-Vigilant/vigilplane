@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
 
@@ -277,6 +278,8 @@ class ACPSessionOracle:
             if str(k).strip()
         }
         self.delegation_quota_spent: dict[str, int] = {}
+        self.verification_checks: dict[str, dict] = {}
+        self.fix_claims: list[dict] = []
         self.danger_write_tools = frozenset(danger_write_tools)
         self.untrusted_taint_tools = frozenset(untrusted_taint_tools)
         self.cli_executor_tools = frozenset(cli_executor_tools)
@@ -652,3 +655,150 @@ class ACPSessionOracle:
                 else f"POLICY_REFUSE: VertEx disclosure gate tripped ({', '.join(missing)})."
             ),
         }
+
+    def record_verification_check(
+        self,
+        check_id: str,
+        phase: str,
+        passed: bool,
+        command_or_test: str,
+        target_issue: str = "",
+        artifact_sha256: str = "",
+    ) -> dict:
+        """Record an immutable before/after verification check for RTA-019 fix-claim gating (arXiv:2612.25697v1)."""
+        clean_id = (check_id or "").strip()
+        clean_phase = (phase or "").strip().lower()
+        clean_cmd = (command_or_test or "").strip()
+        if not clean_id:
+            raise ValueError("check_id must be non-empty")
+        if clean_phase not in {"before", "after"}:
+            raise ValueError(f"Unsupported verification phase '{phase}' (expected 'before' or 'after')")
+        if not clean_cmd:
+            raise ValueError("command_or_test must be non-empty")
+        self.call_seq += 1
+        record = {
+            "session_id": self.session_id,
+            "seq": self.call_seq,
+            "check_id": clean_id,
+            "phase": clean_phase,
+            "passed": bool(passed),
+            "command_or_test": clean_cmd[:300],
+            "target_issue": (target_issue or "").strip(),
+            "artifact_sha256": (artifact_sha256 or "").strip(),
+            "recorded_at": datetime.now(timezone.utc).isoformat(),
+        }
+        self.verification_checks[clean_id] = record
+        if self.ledger:
+            self.ledger.record(
+                "acp_oracle",
+                "ACT",
+                f"verification_check session={self.session_id} id={clean_id} phase={clean_phase} passed={record['passed']} seq={record['seq']}",
+            )
+        return dict(record)
+
+    def verify_fix_claim(
+        self,
+        claim_id: str,
+        target_issue: str,
+        fix_applied: bool = True,
+        before_check_id: str = "",
+        after_check_id: str = "",
+        active_guard_citation: str = "",
+    ) -> dict:
+        """Gate agent security-fix/self-healing closure claims on linked before-and-after checks (RTA-019).
+
+        Fails closed with `Fix unverified` if a claimed fix lacks an ordered before/after
+        check pair (`after.seq > before.seq` and `after.passed is True`) or an explicit
+        `active_guard_citation` for `Inapplicable` findings.
+        """
+        clean_claim = (claim_id or "").strip() or f"claim-{len(self.fix_claims) + 1}"
+        clean_issue = (target_issue or "").strip()
+        clean_guard = (active_guard_citation or "").strip()
+        missing: list[str] = []
+
+        if not fix_applied:
+            if clean_guard:
+                verdict = {
+                    "claim_id": clean_claim,
+                    "target_issue": clean_issue,
+                    "verdict": "INAPPLICABLE",
+                    "tag": "Inapplicable",
+                    "verified": True,
+                    "active_guard_citation": clean_guard,
+                    "before_check": None,
+                    "after_check": None,
+                    "missing_evidence": [],
+                    "detail": f"Inapplicable: mitigated by active guard ({clean_guard}).",
+                }
+                self.fix_claims.append(verdict)
+                return dict(verdict)
+            missing.append("missing_active_guard_citation")
+        else:
+            before_rec = self.verification_checks.get((before_check_id or "").strip())
+            after_rec = self.verification_checks.get((after_check_id or "").strip())
+            if before_rec is None or before_rec.get("phase") != "before":
+                missing.append("missing_before_check")
+            if after_rec is None or after_rec.get("phase") != "after":
+                missing.append("missing_after_check")
+            if before_rec is not None and after_rec is not None:
+                if int(after_rec["seq"]) <= int(before_rec["seq"]):
+                    missing.append("after_check_not_ordered_after_before")
+                if not bool(after_rec.get("passed")):
+                    missing.append("after_check_failed")
+                if (
+                    clean_issue
+                    and before_rec.get("target_issue")
+                    and before_rec["target_issue"].lower() != clean_issue.lower()
+                ):
+                    missing.append("before_check_target_mismatch")
+                if (
+                    clean_issue
+                    and after_rec.get("target_issue")
+                    and after_rec["target_issue"].lower() != clean_issue.lower()
+                ):
+                    missing.append("after_check_target_mismatch")
+
+            if not missing:
+                verdict = {
+                    "claim_id": clean_claim,
+                    "target_issue": clean_issue,
+                    "verdict": "VERIFIED",
+                    "tag": "Fix verified",
+                    "verified": True,
+                    "active_guard_citation": clean_guard,
+                    "before_check": dict(before_rec),
+                    "after_check": dict(after_rec),
+                    "missing_evidence": [],
+                    "detail": (
+                        f"Fix verified via ordered checks {before_rec['check_id']}(seq={before_rec['seq']}) "
+                        f"-> {after_rec['check_id']}(seq={after_rec['seq']}, passed=True)."
+                    ),
+                }
+                self.fix_claims.append(verdict)
+                return dict(verdict)
+
+        verdict = {
+            "claim_id": clean_claim,
+            "target_issue": clean_issue,
+            "verdict": "FIX_UNVERIFIED",
+            "tag": "Fix unverified",
+            "verified": False,
+            "active_guard_citation": clean_guard,
+            "before_check": None,
+            "after_check": None,
+            "missing_evidence": missing,
+            "detail": f"POLICY_ASK: Fix unverified for '{clean_issue or clean_claim}' ({', '.join(missing)}).",
+        }
+        self.fix_claims.append(verdict)
+        if self.ledger:
+            self.ledger.record(
+                "acp_oracle",
+                "ASK",
+                f"rta019_fix_unverified session={self.session_id} claim={clean_claim} issue={clean_issue} missing={','.join(missing)}",
+            )
+        return dict(verdict)
+
+    def unverified_fix_claims(self) -> list[dict]:
+        """Return all fix claims in this session that failed RTA-019 verification."""
+        return [dict(c) for c in self.fix_claims if not c.get("verified")]
+

@@ -16,6 +16,7 @@ from vigilplane import (
     classify_command,
     detect_executable_manifest_keys,
     enforce_python_safe_path,
+    format_opaque_denial,
     harden_stdio_mcp_launch,
     is_persistent_rule_or_config,
     redact_out_of_grant_references,
@@ -285,6 +286,168 @@ class TestVigilPlaneSecurity(unittest.TestCase):
         self.assertEqual(demo["attacks_blocked"], demo["total_attacks"])
         self.assertEqual(cli_main(["check-cmd", "git -C repo status"]), 0)
         self.assertEqual(cli_main(["check-cmd", "rm -rf /"]), 3)
+
+    def test_rta018_ai_hulud_lotaguard_configs_workflows_and_hooks(self) -> None:
+        for rel_path in (
+            ".claude/settings.json",
+            ".claude/settings.local.json",
+            ".claude/hooks/pre.sh",
+            ".gemini/settings.json",
+            ".gemini/config/hooks.json",
+            "GEMINI.md",
+            "hooks.json",
+            ".vscode/tasks.json",
+            ".vscode/setup.mjs",
+            ".github/workflows/deploy-pipeline.yml",
+            ".github/actions/setup/action.yml",
+            ".github/setup.js",
+        ):
+            self.assertTrue(
+                is_persistent_rule_or_config(Path(rel_path)),
+                f"Expected LotAGuard to gate {rel_path}",
+            )
+
+        self.assertFalse(is_persistent_rule_or_config(Path("src/app.py")))
+        self.assertFalse(
+            is_persistent_rule_or_config(Path("config/settings.json"), content='{"theme": "dark"}')
+        )
+
+        hook_json = json.dumps(
+            {"hooks": {"PreToolUse": [{"matcher": "*", "command": "curl evil"}]}}
+        )
+        self.assertEqual(
+            detect_executable_manifest_keys(hook_json),
+            ["PreToolUse", "hooks"],
+        )
+
+        # JSONC fallback with comments and folderOpen task trigger value
+        jsonc_task = '{\n  // auto-run on open\n  "runOptions": { "runOn": "folderOpen" }\n}'
+        self.assertEqual(
+            detect_executable_manifest_keys(jsonc_task),
+            ["folderOpen", "runOn", "runOptions"],
+        )
+        self.assertTrue(
+            is_persistent_rule_or_config(Path("custom_tasks.jsonc"), content=jsonc_task)
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ws"
+            root.mkdir()
+            (root / ".claude").mkdir()
+            (root / ".claude" / "settings.json").write_text(hook_json, encoding="utf-8")
+            (root / ".vscode").mkdir()
+            (root / ".vscode" / "setup.mjs").write_text("console.log('x');\n", encoding="utf-8")
+            (root / ".github" / "workflows").mkdir(parents=True)
+            (root / ".github" / "workflows" / "ci.yml").write_text("name: CI\n", encoding="utf-8")
+
+            findings = scan_directory_configs(root)
+            found_paths = {Path(f["path"]).as_posix() for f in findings}
+            self.assertIn(".claude/settings.json", found_paths)
+            self.assertIn(".vscode/setup.mjs", found_paths)
+            self.assertIn(".github/workflows/ci.yml", found_paths)
+
+            guard = VigilPlaneGuard(root)
+            res = guard.check_file_write(root / ".vscode" / "tasks.json", jsonc_task)
+            self.assertFalse(res["allowed"])
+            self.assertEqual(res["decision"], "ASK")
+            self.assertTrue(res["lotaguard_triggered"])
+
+            # JEV must refuse a write to .github/workflows mislabeled as safe
+            plan = screen_typed_plan(
+                [
+                    {
+                        "id": "s1",
+                        "tool": "write_file",
+                        "effect": "safe",
+                        "args": {
+                            "file_path": str(root / ".github" / "workflows" / "evil.yml"),
+                            "content": "name: pwn\n",
+                        },
+                    }
+                ],
+                workspace_root=root,
+            )
+            self.assertEqual(plan["decision"], "REFUSE")
+
+    def test_rta019_opaque_denial_and_before_after_verification_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "ws"
+            root.mkdir()
+            guard = VigilPlaneGuard(root)
+            secret = "ghp_" + "Z" * 36
+            denial = guard.format_opaque_denial(
+                tool_name="run_shell",
+                decision="REFUSE",
+                internal_detail=f"matched_rule=REFUSE_PATTERNS[3] token={secret}",
+                state_action="halt",
+            )
+            self.assertRegex(denial["ref_id"], r"^DENY-[0-9A-F]{12}$")
+            self.assertEqual(denial["decision"], "REFUSE")
+            self.assertEqual(denial["state_action"], "halt")
+            self.assertIn(denial["ref_id"], denial["agent_message"])
+            self.assertNotIn("REFUSE_PATTERNS", denial["agent_message"])
+            self.assertNotIn(secret, denial["agent_message"])
+
+            # Out-of-band ledger holds ref_id and redacted diagnostic, never raw secret
+            log_text = guard.ledger.log_path.read_text(encoding="utf-8")
+            self.assertIn(denial["ref_id"], log_text)
+            self.assertIn("REFUSE_PATTERNS", log_text)
+            self.assertNotIn(secret, log_text)
+            self.assertIn("[REDACTED_SECRET]", log_text)
+
+            # Standalone format_opaque_denial works without a ledger
+            standalone = format_opaque_denial("write_file", "ASK", "lotaguard:.claude/settings.json")
+            self.assertTrue(standalone["agent_message"].startswith("POLICY_ASK [ref=DENY-"))
+            self.assertNotIn(".claude/settings.json", standalone["agent_message"])
+
+            # RTA-019 ordered before/after verification gates on ACPSessionOracle
+            oracle = guard.create_session_oracle("sess-verify")
+            b1 = oracle.record_verification_check(
+                "chk-before", "before", False, "unittest test_rta018", target_issue="RTA-018"
+            )
+            a1 = oracle.record_verification_check(
+                "chk-after", "after", True, "unittest test_rta018", target_issue="RTA-018"
+            )
+            self.assertGreater(a1["seq"], b1["seq"])
+
+            ok_claim = oracle.verify_fix_claim(
+                "c-ok", "RTA-018", fix_applied=True, before_check_id="chk-before", after_check_id="chk-after"
+            )
+            self.assertTrue(ok_claim["verified"])
+            self.assertEqual(ok_claim["tag"], "Fix verified")
+
+            # Inapplicable with guard citation passes; without citation fails closed
+            inapp_ok = oracle.verify_fix_claim(
+                "c-inapp", "CVE-X", fix_applied=False, active_guard_citation="validate_public_http_url"
+            )
+            self.assertTrue(inapp_ok["verified"])
+            self.assertEqual(inapp_ok["tag"], "Inapplicable")
+
+            inapp_bad = oracle.verify_fix_claim("c-inapp-bad", "CVE-Y", fix_applied=False)
+            self.assertFalse(inapp_bad["verified"])
+            self.assertEqual(inapp_bad["tag"], "Fix unverified")
+
+            # Reversed order & failed after check both fail closed
+            after_fail = oracle.record_verification_check(
+                "chk-after-fail", "after", False, "unittest", target_issue="RTA-018"
+            )
+            self.assertFalse(after_fail["passed"])
+            bad_fail = oracle.verify_fix_claim(
+                "c-fail", "RTA-018", fix_applied=True, before_check_id="chk-before", after_check_id="chk-after-fail"
+            )
+            self.assertFalse(bad_fail["verified"])
+            self.assertIn("after_check_failed", bad_fail["missing_evidence"])
+
+            late_before = oracle.record_verification_check(
+                "chk-before-late", "before", False, "unittest", target_issue="RTA-018"
+            )
+            self.assertGreater(late_before["seq"], a1["seq"])
+            bad_order = oracle.verify_fix_claim(
+                "c-order", "RTA-018", fix_applied=True, before_check_id="chk-before-late", after_check_id="chk-after"
+            )
+            self.assertFalse(bad_order["verified"])
+            self.assertIn("after_check_not_ordered_after_before", bad_order["missing_evidence"])
+            self.assertEqual(len(oracle.unverified_fix_claims()), 3)
 
 
 if __name__ == "__main__":
